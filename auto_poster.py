@@ -368,13 +368,13 @@ def get_proper_hashtags(post_data: dict) -> list[str]:
     return unique_tags[:28]
 
 def format_caption(post_data: dict) -> str:
-    """Generate an engaging, legally accurate Instagram caption with proper hashtags."""
+    """Generate an engaging, legally accurate Instagram caption strictly within Instagram's 2,200 character limit."""
     series_mark = post_data.get("series_mark", "01")
     sections_range = post_data.get("sections_range", "")
     chapter_num = post_data.get("chapter_num", "")
     chapter_name = post_data.get("chapter_name", "")
     
-    caption_lines = [
+    header = [
         f"⚖️ BNS Legal Series — Post #{series_mark}",
         f"📖 Sections {sections_range} | {chapter_num}: {chapter_name}",
         "",
@@ -382,26 +382,57 @@ def format_caption(post_data: dict) -> str:
         ""
     ]
     
-    for card in post_data.get("cards", []):
-        s_num = card.get("s", "")
-        title = card.get("title", "")
-        takeaway = card.get("takeaway", "")
-        easy = card.get("easy", "")
-        caption_lines.append(f"🔹 Section {s_num}: {title}")
-        caption_lines.append(f"   Takeaway: {takeaway}")
-        caption_lines.append(f"   Explanation: {easy}")
-        caption_lines.append("")
-        
-    hashtags_str = " ".join(get_proper_hashtags(post_data))
-    caption_lines.extend([
+    footer_text = [
         "💡 Save this post for your legal reference!",
         "👥 Follow @linpane_legal_services for daily criminal law insights.",
         "",
-        "---",
-        hashtags_str
-    ])
+        "---"
+    ]
     
-    return "\n".join(caption_lines)
+    hashtags = get_proper_hashtags(post_data)
+    
+    def build_body(include_easy: bool = True, max_easy_len: int = 200) -> list[str]:
+        body = []
+        for card in post_data.get("cards", []):
+            s_num = card.get("s", "")
+            title = card.get("title", "")
+            takeaway = card.get("takeaway", "")
+            easy = card.get("easy", "")
+            
+            body.append(f"🔹 Section {s_num}: {title}")
+            if takeaway:
+                body.append(f"   Key Takeaway: {takeaway}")
+            if include_easy and easy and "sets out statutory provisions governing" not in easy:
+                if len(easy) > max_easy_len:
+                    easy = easy[:max_easy_len].rsplit(" ", 1)[0] + "..."
+                body.append(f"   Explanation: {easy}")
+            body.append("")
+        return body
+
+    # Stage 1: Full body with clean explanation
+    body = build_body(include_easy=True, max_easy_len=200)
+    caption = "\n".join(header + body + footer_text + [" ".join(hashtags)])
+    
+    # Stage 2: If over 2,050 chars, compact explanation length
+    if len(caption) > 2050:
+        body = build_body(include_easy=True, max_easy_len=120)
+        caption = "\n".join(header + body + footer_text + [" ".join(hashtags)])
+        
+    # Stage 3: If still over 2,050 chars, drop duplicate explanation and rely on key takeaways
+    if len(caption) > 2050:
+        body = build_body(include_easy=False)
+        caption = "\n".join(header + body + footer_text + [" ".join(hashtags)])
+        
+    # Stage 4: If still over 2,050 chars, trim hashtags to top 18
+    if len(caption) > 2050:
+        trimmed_tags = hashtags[:18]
+        caption = "\n".join(header + body + footer_text + [" ".join(trimmed_tags)])
+        
+    # Hard safety guard: Instagram hard limit is 2,200 chars. Never allow > 2,150.
+    if len(caption) > 2150:
+        caption = caption[:2140].rsplit(" ", 1)[0] + "\n..."
+        
+    return caption
 
 def format_tweet_text(post_data: dict) -> str:
     """Generate concise, high-impact tweet strictly under Twitter's 280-char limit."""
@@ -612,7 +643,8 @@ def main(dry_run: bool = False):
                 print(f"[+] Instagram Progress Saved! Next IG post: Post #{ig_idx + 2}")
             except Exception as e:
                 print(f"[-] Instagram publication failed: {e}")
-                print("    Note: Please reconnect Instagram in Composio to resume Instagram publishing.")
+                print("    Note: Check Composio credentials or network status.")
+                raise
     else:
         print("[!] All Instagram posts completed!")
 
