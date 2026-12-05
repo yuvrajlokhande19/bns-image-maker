@@ -1,5 +1,5 @@
 {
-  "current_index": 49,
+  "current_index": 50,
   "posted": [
     {
       "index": 0,
@@ -450,6 +450,15 @@
       "published_id": "18123848053749263",
       "story_id": "18105339047566476",
       "time": "2026-12-05 13:39:19"
+    },
+    {
+      "index": 49,
+      "file": "BNS_post-50.jpg",
+      "series_mark": "50",
+      "sections": "148\u2013150",
+      "published_id": "18130603027989557",
+      "story_id": "18075676337782440",
+      "time": "2026-12-05 21:59:00"
     }
   ],
   "twitter_current_index": 0,
