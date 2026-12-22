@@ -1,20 +1,30 @@
-name: Daily BNS Instagram Auto-Poster (3x Daily)
+name: BNS Instagram Auto-Poster (5x Daily • New Year Sprint)
 
 on:
   schedule:
-    # 3 times daily (IST is UTC+5:30):
-    # 04:30 UTC = 10:00 AM IST
-    # 09:30 UTC = 03:00 PM IST
-    # 14:30 UTC = 08:00 PM IST
-    - cron: '30 4,9,14 * * *'
-  workflow_dispatch: # Allows manual trigger from GitHub Actions tab anytime!
+    # Off-peak hourly heartbeat during IST prime active window (08:47 AM – 10:47 PM IST).
+    # auto_poster.py enforces: 5 posts/day, ~3-hour spacing, and automatic catch-up
+    # so all 120 posts finish cleanly by Dec 31, 2026 (before Jan 1, 2027).
+    - cron: '17 3-17 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Bypass 3-hour spacing & daily limit to post immediately'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
+concurrency:
+  group: bns-instagram-poster
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout Repository
@@ -27,11 +37,16 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Publish Next BNS Post to Instagram (Feed & Story)
+      - name: Run Deadline-Aware Instagram Auto-Poster
         env:
-          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY || 'ck_MwNUV8UkCyfT0XYeHy9Z' }}
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          FORCE_POST: ${{ github.event_name == 'workflow_dispatch' && inputs.force && 'true' || 'false' }}
         run: |
-          python auto_poster.py
+          if [ "$FORCE_POST" = "true" ]; then
+            python auto_poster.py --force
+          else
+            python auto_poster.py --respect-schedule
+          fi
 
       - name: Commit & Push Progress State
         run: |
@@ -40,6 +55,14 @@ jobs:
           git add v2/posting_state.json
           if ! git diff --staged --quiet; then
             git commit -m "chore: updated posting state after scheduled post"
-            git pull --rebase origin main
-            git push
+            for attempt in 1 2 3; do
+              if git pull --rebase origin main && git push; then
+                exit 0
+              fi
+              echo "Push attempt $attempt failed; retrying in 5s..."
+              sleep 5
+            done
+            exit 1
+          else
+            echo "No state changes to commit."
           fi

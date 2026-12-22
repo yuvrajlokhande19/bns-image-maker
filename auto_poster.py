@@ -1,15 +1,18 @@
 """
-BNS Daily Auto-Poster for Instagram & X (Twitter) via Composio & Tweepy
-Publishes feed posts, stories & tweets from v2/bns_posts.json using rendered images in v2/output/
+BNS Automated Instagram Publisher — New Year 2027 Completion System
+Publishes feed posts & 9:16 stories from v2/bns_posts.json using rendered images in v2/output/.
+Designed to complete all 120 posts before January 1, 2027 (5 posts/day, ~3-hour spacing, IST).
 """
 import os
 import sys
 import json
 import time
 import re
+import math
 import urllib.error
 import urllib.request
 import urllib.parse
+from datetime import datetime, date, timezone, timedelta
 from pathlib import Path
 
 # Ensure UTF-8 output on Windows terminal
@@ -45,7 +48,18 @@ COMPOSIO_MCP_URL = "https://connect.composio.dev/mcp"
 COMPOSIO_ACCOUNT = os.getenv("COMPOSIO_ACCOUNT", "linpane_legal_services")
 GITHUB_REPO = os.getenv("GITHUB_REPO", "yuvrajlokhande19/bns-image-maker")
 
-# Twitter / X Credentials (from environment or .env)
+# Schedule & Deadline Config (IST = UTC+5:30)
+IST = timezone(timedelta(hours=5, minutes=30))
+COMPLETION_DEADLINE_DATE = date(2026, 12, 31)   # Must finish before Jan 1, 2027
+BASE_DAILY_TARGET = int(os.getenv("DAILY_TARGET", "5"))
+MAX_DAILY_CAP = 8                               # Safe ceiling under Meta's 25/24h API limit
+DEFAULT_MIN_GAP_MINUTES = int(os.getenv("MIN_GAP_MINUTES", "160"))  # ~3h cadence on hourly :17 cron
+CATCHUP_MIN_GAP_MINUTES = 90                    # Tighter spacing only if behind deadline pace
+ACTIVE_WINDOW_START_MINUTES = 8 * 60 + 30       # 08:30 AM IST
+ACTIVE_WINDOW_END_MINUTES = 23 * 60 + 30        # 11:30 PM IST
+
+# Optional Twitter / X (disabled unless ENABLE_TWITTER=true)
+ENABLE_TWITTER = os.getenv("ENABLE_TWITTER", "false").lower() in ("1", "true", "yes")
 TWITTER_CONSUMER_KEY = os.getenv("TWITTER_CONSUMER_KEY")
 TWITTER_CONSUMER_SECRET = os.getenv("TWITTER_CONSUMER_SECRET")
 TWITTER_ACCESS_TOKEN = os.getenv("TWITTER_ACCESS_TOKEN")
@@ -273,8 +287,132 @@ def save_state(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
 
+
+def _parse_entry_utc(entry: dict) -> datetime | None:
+    """Parse a posted entry's timestamp into an aware UTC datetime."""
+    if not isinstance(entry, dict):
+        return None
+    time_utc = entry.get("time_utc")
+    if time_utc:
+        try:
+            dt = datetime.fromisoformat(str(time_utc).replace("Z", "+00:00"))
+            return dt.astimezone(timezone.utc)
+        except ValueError:
+            pass
+    raw = str(entry.get("time", "")).strip()
+    if not raw:
+        return None
+    if raw.endswith("IST"):
+        try:
+            dt = datetime.strptime(raw.replace("IST", "").strip(), "%Y-%m-%d %H:%M:%S")
+            return dt.replace(tzinfo=IST).astimezone(timezone.utc)
+        except ValueError:
+            return None
+    try:
+        # Legacy entries were recorded on GitHub Actions (ubuntu-latest, UTC)
+        dt = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
+        return dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def evaluate_schedule_gate(state: dict, total_posts: int, now_utc: datetime | None = None, force: bool = False) -> tuple[bool, str, dict]:
+    """
+    Decide whether to publish now under the New Year 2027 completion schedule:
+    - Target: 5 posts/day spaced ~3 hours apart (09:00–21:00 IST prime window)
+    - Automatically increases daily target / tightens gap if GitHub Actions drops ticks
+      so all 120 posts finish cleanly by Dec 31, 2026 (before Jan 1, 2027).
+    """
+    now_utc = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_ist = now_utc.astimezone(IST)
+    today_ist = now_ist.date()
+
+    current_index = state.get("current_index", 0)
+    remaining_posts = max(0, total_posts - current_index)
+    if remaining_posts == 0:
+        return False, "All posts completed!", {"remaining_posts": 0}
+
+    # Count posts published today (IST) and find most recent post time
+    posted_today_ist = 0
+    last_post_utc = None
+    for entry in state.get("posted", []):
+        dt_utc = _parse_entry_utc(entry)
+        if dt_utc is None:
+            continue
+        if dt_utc.astimezone(IST).date() == today_ist:
+            posted_today_ist += 1
+        if last_post_utc is None or dt_utc > last_post_utc:
+            last_post_utc = dt_utc
+
+    days_left = max(1, (COMPLETION_DEADLINE_DATE - today_ist).days + 1)
+    needed_per_day = math.ceil(remaining_posts / days_left)
+    daily_target = min(MAX_DAILY_CAP, max(BASE_DAILY_TARGET, needed_per_day))
+    # Never target more than what's needed today + remaining posts
+    posts_left_today = max(0, min(daily_target - posted_today_ist, remaining_posts))
+
+    minutes_since_last = None
+    if last_post_utc is not None:
+        minutes_since_last = (now_utc - last_post_utc).total_seconds() / 60.0
+
+    # Dynamic spacing: normally ~3h (160m min); only tighten if needed to hit the deadline
+    cur_mins_ist = now_ist.hour * 60 + now_ist.minute
+    mins_left_in_window = max(0, ACTIVE_WINDOW_END_MINUTES - cur_mins_ist)
+    future_capacity = BASE_DAILY_TARGET * max(0, days_left - 1)
+    min_posts_needed_today = max(0, remaining_posts - future_capacity)
+    if min_posts_needed_today > 1:
+        ideal_gap = mins_left_in_window / min_posts_needed_today
+        if ideal_gap < DEFAULT_MIN_GAP_MINUTES:
+            required_gap = max(CATCHUP_MIN_GAP_MINUTES, int(ideal_gap))
+        else:
+            required_gap = DEFAULT_MIN_GAP_MINUTES
+    else:
+        required_gap = CATCHUP_MIN_GAP_MINUTES if needed_per_day > BASE_DAILY_TARGET else DEFAULT_MIN_GAP_MINUTES
+
+    info = {
+        "now_ist": now_ist.strftime("%Y-%m-%d %H:%M IST"),
+        "days_left_to_deadline": days_left,
+        "remaining_posts": remaining_posts,
+        "posted_today_ist": posted_today_ist,
+        "daily_target": daily_target,
+        "posts_left_today": posts_left_today,
+        "needed_per_day": needed_per_day,
+        "minutes_since_last": round(minutes_since_last, 1) if minutes_since_last is not None else None,
+        "required_gap_minutes": required_gap,
+        "mode": "catch-up" if required_gap < DEFAULT_MIN_GAP_MINUTES or needed_per_day > BASE_DAILY_TARGET else "steady-3h",
+    }
+
+    if force:
+        return True, "Force mode enabled — bypassing schedule gate.", info
+
+    if not (ACTIVE_WINDOW_START_MINUTES <= cur_mins_ist <= ACTIVE_WINDOW_END_MINUTES):
+        return False, f"Outside IST active posting window (08:30–23:30 IST). Current: {now_ist.strftime('%H:%M IST')}.", info
+
+    if posted_today_ist >= daily_target:
+        return False, f"Daily target reached ({posted_today_ist}/{daily_target} posts today IST).", info
+
+    if minutes_since_last is not None and minutes_since_last < required_gap:
+        wait_m = int(math.ceil(required_gap - minutes_since_last))
+        return False, f"Spacing guard: last post was {minutes_since_last:.0f}m ago (need {required_gap}m, wait ~{wait_m}m).", info
+
+    return True, f"Ready to post ({posted_today_ist + 1}/{daily_target} today IST, mode={info['mode']}).", info
+
+
+# Boilerplate sentence fragments from dataset generation (echoes the title verbatim)
+_BOILERPLATE_MARKERS = (
+    "sets out statutory provisions governing",
+    "establishes statutory obligations, accountability standards",
+    "defines essential legal boundaries and liability rules",
+    "enforces public integrity and accountability standards",
+)
+
+
+def _is_boilerplate(text: str) -> bool:
+    low = (text or "").lower()
+    return any(m in low for m in _BOILERPLATE_MARKERS)
+
+
 def get_proper_hashtags(post_data: dict) -> list[str]:
-    """Generate comprehensive, high-reach, topic-tailored legal hashtags for BNS posts."""
+    """Generate comprehensive, high-reach, chapter-accurate legal hashtags for BNS posts."""
     tags = [
         "#BharatiyaNyayaSanhita",
         "#BNS2023",
@@ -289,74 +427,86 @@ def get_proper_hashtags(post_data: dict) -> list[str]:
         "#KnowTheLaw",
         "#LegalEducation",
         "#LawyersOfInstagram",
-        "#Advocate"
+        "#Advocate",
     ]
-    
-    # 1. Section-specific hashtags
+
+    # 1. Numeric section-specific hashtags (skip non-numeric summary labels like 'BNS'/'Summary')
     for card in post_data.get("cards", []):
-        s = card.get("s", "").strip()
-        if s:
+        s = str(card.get("s", "")).strip()
+        if s and re.fullmatch(r"\d+[A-Za-z]?", s):
             tags.append(f"#BNSSection{s}")
-            
-    # 2. Topic & Chapter-specific hashtags
-    chapter = (post_data.get("chapter_name", "") + " " + post_data.get("chapter_num", "")).lower()
-    all_text = (
-        chapter + " " + " ".join(
-            (c.get("title", "") + " " + c.get("easy", "") + " " + " ".join(c.get("subs", [])))
-            for c in post_data.get("cards", [])
-        )
-    ).lower()
-    
-    if any(k in all_text for k in ["woman", "women", "child", "modesty", "sexual", "rape", "marriage", "dowry", "harassment", "voyeurism", "stalking"]):
+
+    # 2. Chapter-first topic hashtags (avoids false keyword matches from section titles)
+    chapter_text = (post_data.get("chapter_name", "") + " " + post_data.get("chapter_num", "")).lower()
+
+    if any(k in chapter_text for k in ["woman", "women", "child", "marriage"]):
         tags.extend([
-            "#WomenSafety",
-            "#WomenRights",
-            "#ProtectionOfWomen",
-            "#ChildProtection",
-            "#StopCrimeAgainstWomen",
-            "#LegalRightsOfWomen",
-            "#IPCvsBNS"
+            "#WomenSafety", "#WomenRights", "#ProtectionOfWomen",
+            "#ChildProtection", "#StopCrimeAgainstWomen", "#IPCvsBNS",
         ])
-    elif any(k in all_text for k in ["murder", "culpable homicide", "hurt", "assault", "kidnapping", "abduction", "body", "life"]):
+    elif "lawful authority" in chapter_text or "public servant" in chapter_text:
         tags.extend([
-            "#OffencesAgainstBody",
-            "#CriminalJusticeSystem",
-            "#RightToLife",
+            "#PublicServant", "#LawfulAuthority", "#CriminalProcedure",
+            "#IndianJudiciary", "#IPCvsBNS",
+        ])
+    elif "false evidence" in chapter_text or "public justice" in chapter_text:
+        tags.extend([
+            "#PublicJustice", "#FalseEvidence", "#Perjury",
+            "#ContemptOfCourt", "#IndianJudiciary", "#IPCvsBNS",
+        ])
+    elif "public health" in chapter_text or "decency" in chapter_text or "safety" in chapter_text:
+        tags.extend([
+            "#PublicSafety", "#PublicHealth", "#PublicNuisance",
+            "#CivicAwareness", "#IPCvsBNS",
+        ])
+    elif "religion" in chapter_text:
+        tags.extend([
+            "#ReligiousHarmony", "#FundamentalRights", "#ConstitutionalLaw",
+            "#IndianConstitution", "#IPCvsBNS",
+        ])
+    elif "documents" in chapter_text or "property marks" in chapter_text:
+        tags.extend([
+            "#Forgery", "#DocumentFraud", "#PropertyMarks",
+            "#WhiteCollarCrime", "#IPCvsBNS",
+        ])
+    elif "property" in chapter_text:
+        tags.extend([
+            "#OffencesAgainstProperty", "#PropertyLaw", "#TheftAndFraud",
+            "#FinancialCrimes", "#IPCvsBNS",
+        ])
+    elif "intimidation" in chapter_text or "defamation" in chapter_text or "insult" in chapter_text:
+        tags.extend([
+            "#DefamationLaw", "#CriminalIntimidation", "#LegalRights",
+            "#FreedomOfSpeech", "#IPCvsBNS",
+        ])
+    elif "repeal" in chapter_text or "savings" in chapter_text:
+        tags.extend([
+            "#IPCtoBNS", "#NewCriminalLaws", "#LegalReform",
+            "#CriminalJustice", "#IPCvsBNS",
+        ])
+    elif "human body" in chapter_text or "life" in chapter_text:
+        tags.extend([
+            "#OffencesAgainstBody", "#CriminalJusticeSystem", "#RightToLife",
+            "#IndianJudiciary", "#IPCvsBNS",
+        ])
+    elif "state" in chapter_text or "armed" in chapter_text or "election" in chapter_text:
+        tags.extend([
+            "#ConstitutionalLaw", "#OffencesAgainstState", "#IndianConstitution",
             "#IPCvsBNS",
-            "#IndianJudiciary"
-        ])
-    elif any(k in all_text for k in ["theft", "extortion", "robbery", "dacoity", "cheating", "property", "mischief", "criminal breach of trust", "forgery"]):
-        tags.extend([
-            "#OffencesAgainstProperty",
-            "#PropertyLaw",
-            "#FinancialCrimes",
-            "#CyberCrimeIndia",
-            "#IPCvsBNS"
-        ])
-    elif any(k in all_text for k in ["state", "sedition", "treason", "sovereignty", "armed forces", "public servant", "contempt", "perjury", "election"]):
-        tags.extend([
-            "#ConstitutionalLaw",
-            "#OffencesAgainstState",
-            "#PublicTranquility",
-            "#IndianConstitution",
-            "#IPCvsBNS"
         ])
     else:
         tags.extend([
-            "#CriminalJustice",
-            "#LegalReform",
-            "#NewCriminalLaws",
-            "#IPCvsBNS"
+            "#CriminalJustice", "#LegalReform", "#NewCriminalLaws", "#IPCvsBNS",
         ])
-        
+
     # 3. Regional / Practice authority tags
     tags.extend([
         "#NagpurLawyer",
         "#WardhaLawyer",
-        "#MaharashtraLegal"
+        "#MaharashtraLegal",
     ])
-    
-    # Clean and deduplicate while maintaining order (max 28 to be safe within Instagram's 30 limit)
+
+    # Deduplicate while preserving order (max 28, safely within Instagram's 30-tag cap)
     seen = set()
     unique_tags = []
     for t in tags:
@@ -364,74 +514,84 @@ def get_proper_hashtags(post_data: dict) -> list[str]:
         if t_clean.lower() not in seen:
             seen.add(t_clean.lower())
             unique_tags.append(t_clean)
-            
+
     return unique_tags[:28]
 
-def format_caption(post_data: dict) -> str:
-    """Generate an engaging, legally accurate Instagram caption strictly within Instagram's 2,200 character limit."""
+
+def _trim_sentence(text: str, max_len: int) -> str:
+    text = (text or "").strip()
+    if len(text) <= max_len:
+        return text
+    cut = text[:max_len].rsplit(" ", 1)[0].rstrip(",;:-")
+    return cut + "…"
+
+
+def format_caption(post_data: dict, total_posts: int = 120) -> str:
+    """Generate a crisp, cleanly formatted Instagram caption strictly within 2,200 characters."""
     series_mark = post_data.get("series_mark", "01")
     sections_range = post_data.get("sections_range", "")
     chapter_num = post_data.get("chapter_num", "")
     chapter_name = post_data.get("chapter_name", "")
-    
+
     header = [
-        f"⚖️ BNS Legal Series — Post #{series_mark}",
-        f"📖 Sections {sections_range} | {chapter_num}: {chapter_name}",
+        f"⚖️ BNS 2023 Legal Series  |  Part {series_mark}/{total_posts}",
+        f"📖 Sections {sections_range} • {chapter_num}: {chapter_name}",
+        "━━━━━━━━━━━━━━━━━━━━",
         "",
-        "Simplified breakdown of the Bharatiya Nyaya Sanhita (BNS), 2023 for law students, advocates, and citizens:",
-        ""
     ]
-    
+
     footer_text = [
-        "💡 Save this post for your legal reference!",
-        "👥 Follow @linpane_legal_services for daily criminal law insights.",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "📌 Save this post for quick legal revision",
+        "👥 Follow @linpane_legal_services for daily BNS breakdowns",
+        "💬 Comment a section number you want explained next",
         "",
-        "---"
     ]
-    
+
     hashtags = get_proper_hashtags(post_data)
-    
-    def build_body(include_easy: bool = True, max_easy_len: int = 200) -> list[str]:
+
+    def build_body(include_easy: bool = True, max_easy_len: int = 220, include_boilerplate_tk: bool = False) -> list[str]:
         body = []
         for card in post_data.get("cards", []):
-            s_num = card.get("s", "")
-            title = card.get("title", "")
-            takeaway = card.get("takeaway", "")
-            easy = card.get("easy", "")
-            
-            body.append(f"🔹 Section {s_num}: {title}")
-            if takeaway:
-                body.append(f"   Key Takeaway: {takeaway}")
-            if include_easy and easy and "sets out statutory provisions governing" not in easy:
-                if len(easy) > max_easy_len:
-                    easy = easy[:max_easy_len].rsplit(" ", 1)[0] + "..."
-                body.append(f"   Explanation: {easy}")
+            s_num = str(card.get("s", "")).strip()
+            title = (card.get("title") or "").strip()
+            takeaway = (card.get("takeaway") or "").strip()
+            easy = (card.get("easy") or "").strip()
+
+            is_numeric = bool(re.fullmatch(r"\d+[A-Za-z]?", s_num))
+            heading = f"🔹 Section {s_num} — {title}" if is_numeric else f"🔹 {title}"
+            body.append(heading)
+
+            # Avoid printing repetitive boilerplate that only echoes the section title
+            if takeaway and (include_boilerplate_tk or not _is_boilerplate(takeaway)):
+                body.append(f"   ▸ {takeaway}")
+            if include_easy and easy and not _is_boilerplate(easy):
+                body.append(f"   { _trim_sentence(easy, max_easy_len) }")
             body.append("")
         return body
 
-    # Stage 1: Full body with clean explanation
-    body = build_body(include_easy=True, max_easy_len=200)
+    # Stage 1: Clean heading + real takeaways + real explanations
+    body = build_body(include_easy=True, max_easy_len=220)
     caption = "\n".join(header + body + footer_text + [" ".join(hashtags)])
-    
-    # Stage 2: If over 2,050 chars, compact explanation length
+
+    # Stage 2: Compact long explanations cleanly on word boundary
     if len(caption) > 2050:
-        body = build_body(include_easy=True, max_easy_len=120)
+        body = build_body(include_easy=True, max_easy_len=130)
         caption = "\n".join(header + body + footer_text + [" ".join(hashtags)])
-        
-    # Stage 3: If still over 2,050 chars, drop duplicate explanation and rely on key takeaways
+
+    # Stage 3: Omit explanations, retain headings & takeaways
     if len(caption) > 2050:
         body = build_body(include_easy=False)
         caption = "\n".join(header + body + footer_text + [" ".join(hashtags)])
-        
-    # Stage 4: If still over 2,050 chars, trim hashtags to top 18
+
+    # Stage 4: Trim hashtags to top 18
     if len(caption) > 2050:
-        trimmed_tags = hashtags[:18]
-        caption = "\n".join(header + body + footer_text + [" ".join(trimmed_tags)])
-        
-    # Hard safety guard: Instagram hard limit is 2,200 chars. Never allow > 2,150.
+        caption = "\n".join(header + body + footer_text + [" ".join(hashtags[:18])])
+
+    # Hard safety guard (Instagram limit = 2,200 chars)
     if len(caption) > 2150:
-        caption = caption[:2140].rsplit(" ", 1)[0] + "\n..."
-        
+        caption = caption[:2140].rsplit(" ", 1)[0] + "\n…"
+
     return caption
 
 def format_tweet_text(post_data: dict) -> str:
@@ -566,31 +726,54 @@ def publish_twitter_post(image_path: Path, text: str) -> dict:
             return None
         raise
 
-def main(dry_run: bool = False):
-    print("=" * 60)
-    print("  BNS Automated Multi-Platform Publisher (Instagram & X)")
+def main(dry_run: bool = False, respect_schedule: bool = False, force: bool = False):
+    now_utc = datetime.now(timezone.utc)
+    now_ist = now_utc.astimezone(IST)
+
+    print("=" * 64)
+    print("  BNS Automated Instagram Publisher (New Year 2027 Completion)")
+    print(f"  Current Time:     {now_ist.strftime('%Y-%m-%d %H:%M:%S IST')}")
+    print(f"  Deadline Target:  {COMPLETION_DEADLINE_DATE.isoformat()} (Before Jan 1, 2027)")
     print(f"  Instagram Target: @{COMPOSIO_ACCOUNT}")
-    print(f"  Twitter / X Target: @linpanelegal")
     print(f"  Host Repository:  {GITHUB_REPO}")
-    print("=" * 60)
-    
+    print("=" * 64)
+
     state = get_state()
     ig_idx = state["current_index"]
     tw_idx = state["twitter_current_index"]
-    
+
     with open(POSTS_FILE, "r", encoding="utf-8") as f:
         all_posts = json.load(f)["posts"]
-        
+
+    total_posts = len(all_posts)
+    remaining = max(0, total_posts - ig_idx)
+    print(f"\n[Status] Progress: {ig_idx}/{total_posts} published | {remaining} remaining")
+
+    # Deadline-aware gatekeeper (5/day, ~3h spacing, automatic catch-up)
+    should_post, reason, info = evaluate_schedule_gate(state, total_posts, now_utc=now_utc, force=force)
+    if info.get("daily_target") is not None:
+        print(
+            f"[Schedule] Today IST: {info['posted_today_ist']}/{info['daily_target']} | "
+            f"Days left: {info['days_left_to_deadline']} | "
+            f"Needed/day: {info['needed_per_day']} | "
+            f"Gap: {info['minutes_since_last']}m / {info['required_gap_minutes']}m ({info['mode']})"
+        )
+    print(f"[Gate] {reason}")
+
+    if respect_schedule and not should_post:
+        print("[Gate] Skipping this tick — will publish automatically on the next eligible slot.")
+        return
+
     # -------------------------------------------------------------
     # PART 1: Instagram Publication (Feed + Story)
     # -------------------------------------------------------------
-    if ig_idx < len(all_posts):
+    if ig_idx < total_posts:
         post = all_posts[ig_idx]
         post_file = f"BNS_{post['file']}.jpg"
         img_path = OUTPUT_DIR / post_file
-        
-        print(f"\n[+] Preparing Instagram Post #{post['series_mark']} (Sections {post['sections_range']})...")
-        caption = format_caption(post)
+
+        print(f"\n[+] Preparing Instagram Post #{post['series_mark']}/{total_posts} (Sections {post['sections_range']})...")
+        caption = format_caption(post, total_posts=total_posts)
         image_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/v2/output/{post_file}"
         story_file = f"BNS_story-{post['series_mark']}.jpg"
         story_path = OUTPUT_DIR / story_file
@@ -602,10 +785,15 @@ def main(dry_run: bool = False):
         if dry_run:
             print(f"[DRY RUN] Local Feed exists:  {img_path.name} ({img_path.stat().st_size // 1024} KB)")
             print(f"[DRY RUN] Local Story exists: {story_path.name} ({'OK' if story_path.exists() else 'MISSING'})")
-            print(f"[DRY RUN] Caption length: {len(caption)} chars")
+            print(f"[DRY RUN] Caption length:     {len(caption)} / 2200 chars")
+            print("\n--- CAPTION PREVIEW ---")
+            print(caption)
+            print("-----------------------")
             try:
                 verify_instagram_connection()
                 verify_remote_image(image_url, "Feed Image")
+                if story_path.exists():
+                    verify_remote_image(story_url, "Story Image")
             except Exception as e:
                 print(f"[DRY RUN] Pre-flight check warning: {e}")
 
@@ -628,7 +816,9 @@ def main(dry_run: bool = False):
                 except Exception as e:
                     print(f"Warning: Story publishing failed: {e}")
                     story_id = None
-                    
+
+                done_utc = datetime.now(timezone.utc)
+                done_ist = done_utc.astimezone(IST)
                 state["current_index"] = ig_idx + 1
                 state["posted"].append({
                     "index": ig_idx,
@@ -637,30 +827,31 @@ def main(dry_run: bool = False):
                     "sections": post["sections_range"],
                     "published_id": pub_id,
                     "story_id": story_id,
-                    "time": time.strftime("%Y-%m-%d %H:%M:%S")
+                    "time": done_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
+                    "time_utc": done_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 })
                 save_state(state)
-                print(f"[+] Instagram Progress Saved! Next IG post: Post #{ig_idx + 2}")
+                new_remaining = total_posts - state["current_index"]
+                print(f"[+] Instagram Progress Saved! ({state['current_index']}/{total_posts} done, {new_remaining} left)")
             except Exception as e:
                 print(f"[-] Instagram publication failed: {e}")
                 print("    Note: Check Composio credentials or network status.")
                 raise
     else:
-        print("[!] All Instagram posts completed!")
+        print("[!] All 120 Instagram posts completed! Series finished.")
 
     # -------------------------------------------------------------
-    # PART 2: Twitter / X Publication (Catch-up Mode or Sync)
+    # PART 2: Optional X (Twitter) — disabled by default
     # -------------------------------------------------------------
-    # If X is behind Instagram (tw_idx < state["current_index"]),
-    # post up to 2 posts per run so X catches up quickly!
+    if not ENABLE_TWITTER:
+        return
+
     x_posts_to_publish = []
     if tw_idx < state["current_index"]:
-        # Catch-up: post 2 per run
         x_posts_to_publish = [tw_idx]
-        if tw_idx + 1 < state["current_index"] and tw_idx + 1 < len(all_posts):
+        if tw_idx + 1 < state["current_index"] and tw_idx + 1 < total_posts:
             x_posts_to_publish.append(tw_idx + 1)
-    elif tw_idx < len(all_posts):
-        # Synchronized: post 1
+    elif tw_idx < total_posts:
         x_posts_to_publish = [tw_idx]
 
     for target_tw_idx in x_posts_to_publish:
@@ -668,12 +859,12 @@ def main(dry_run: bool = False):
         tw_img_file = f"BNS_{tw_post['file']}.jpg"
         tw_img_path = OUTPUT_DIR / tw_img_file
         tw_text = format_tweet_text(tw_post)
-        
+
         print(f"\n[+] Preparing X (Twitter) Post #{tw_post['series_mark']} (Sections {tw_post['sections_range']})...")
         if dry_run:
             print("[DRY RUN] Tweet text preview:\n", tw_text)
             continue
-            
+
         try:
             tw_result = publish_twitter_post(tw_img_path, tw_text)
             if tw_result and "id" in tw_result:
@@ -684,7 +875,7 @@ def main(dry_run: bool = False):
                     "series_mark": tw_post["series_mark"],
                     "sections": tw_post["sections_range"],
                     "tweet_id": tw_result["id"],
-                    "time": time.strftime("%Y-%m-%d %H:%M:%S")
+                    "time": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
                 })
                 save_state(state)
                 print(f"[+] X Progress Saved! Next X post: Post #{target_tw_idx + 2}")
@@ -694,6 +885,9 @@ def main(dry_run: bool = False):
             print(f"[-] X (Twitter) publication notice: {e}")
             break
 
+
 if __name__ == "__main__":
     is_dry = "--dry-run" in sys.argv
-    main(dry_run=is_dry)
+    is_scheduled = "--respect-schedule" in sys.argv
+    is_force = "--force" in sys.argv or os.getenv("FORCE_POST", "").lower() in ("1", "true", "yes")
+    main(dry_run=is_dry, respect_schedule=is_scheduled, force=is_force)
