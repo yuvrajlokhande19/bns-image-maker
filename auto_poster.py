@@ -48,6 +48,12 @@ COMPOSIO_MCP_URL = "https://connect.composio.dev/mcp"
 COMPOSIO_ACCOUNT = os.getenv("COMPOSIO_ACCOUNT", "linpane_legal_services")
 GITHUB_REPO = os.getenv("GITHUB_REPO", "yuvrajlokhande19/bns-image-maker")
 
+# LinkedIn (Composio) Config
+ENABLE_LINKEDIN = os.getenv("ENABLE_LINKEDIN", "true").lower() in ("1", "true", "yes")
+LINKEDIN_ACCOUNT = os.getenv("LINKEDIN_ACCOUNT", "linkedin_stull-thurt")
+LINKEDIN_API_VERSION = os.getenv("LINKEDIN_API_VERSION", "202606")
+LINKEDIN_AUTHOR_URN = os.getenv("LINKEDIN_AUTHOR_URN", "")  # auto-resolved via LINKEDIN_GET_MY_INFO if empty
+
 # Schedule & Deadline Config (IST = UTC+5:30)
 IST = timezone(timedelta(hours=5, minutes=30))
 COMPLETION_DEADLINE_DATE = date(2026, 12, 31)   # Must finish before Jan 1, 2027
@@ -181,12 +187,13 @@ def call_composio_mcp(tool_name: str, arguments: dict) -> dict:
     raise ValueError(f"Invalid SSE stream response: {text[:200]}")
 
 
-def execute_composio_tool(tool_slug: str, arguments: dict) -> dict:
+def execute_composio_tool(tool_slug: str, arguments: dict, account: str | None = None) -> dict:
+    target_account = account or COMPOSIO_ACCOUNT
     res = call_composio_mcp("COMPOSIO_MULTI_EXECUTE_TOOL", {
         "tools": [
             {
                 "tool_slug": tool_slug,
-                "account": COMPOSIO_ACCOUNT,
+                "account": target_account,
                 "arguments": arguments
             }
         ]
@@ -200,8 +207,8 @@ def execute_composio_tool(tool_slug: str, arguments: dict) -> dict:
         combined = " | ".join(details) if details else raw_text[:400]
         is_auth = _is_auth_failure(combined)
         hint = (
-            f" -> Instagram OAuth token for '{COMPOSIO_ACCOUNT}' expired or was revoked. "
-            "Reconnect it in Composio (Instagram toolkit) and re-run."
+            f" -> OAuth token for '{target_account}' expired or was revoked. "
+            "Reconnect it in Composio and re-run."
             if is_auth else ""
         )
         raise ComposioToolError(f"Composio execution failed ({tool_slug}): {combined}{hint}", is_auth_error=is_auth)
@@ -215,6 +222,24 @@ def execute_composio_tool(tool_slug: str, arguments: dict) -> dict:
             raise ComposioToolError(f"Tool error ({tool_slug}): {err_msg}", is_auth_error=is_auth)
         return inner.get("data", {})
     return parsed.get("data", {})
+
+
+def call_composio_proxy(toolkit_slug: str, endpoint: str, method: str = "POST", body: dict | None = None, headers: list[dict] | None = None) -> dict:
+    """Invoke a connected toolkit's REST API directly via Composio Proxy Execute."""
+    args = {
+        "toolkit_slug": toolkit_slug,
+        "endpoint": endpoint,
+        "method": method,
+    }
+    if body is not None:
+        args["body"] = body
+    if headers:
+        args["parameters"] = headers
+    res = call_composio_mcp("COMPOSIO_PROXY_EXECUTE", args)
+    raw_text = res.get("result", {}).get("content", [{}])[0].get("text", "")
+    if not raw_text:
+        raise ComposioToolError(f"Empty Composio proxy response for {endpoint}: {res}")
+    return json.loads(raw_text)
 
 
 def run_with_retry(label: str, fn, max_attempts: int = 3):
@@ -274,10 +299,16 @@ def get_state():
                 st["twitter_current_index"] = 0
             if "twitter_posted" not in st:
                 st["twitter_posted"] = []
+            if "linkedin_current_index" not in st:
+                st["linkedin_current_index"] = st.get("current_index", 0)
+            if "linkedin_posted" not in st:
+                st["linkedin_posted"] = []
             return st
     return {
         "current_index": 0,
         "posted": [],
+        "linkedin_current_index": 0,
+        "linkedin_posted": [],
         "twitter_current_index": 0,
         "twitter_posted": []
     }
@@ -656,6 +687,149 @@ def publish_bns_post(image_url: str, caption: str) -> dict:
     print(f"             SUCCESS! Published Feed Post ID: {published_id}")
     return publish_res
 
+def format_linkedin_commentary(post_data: dict, total_posts: int = 120) -> str:
+    """Generate a crisp, professional LinkedIn post commentary strictly within 3,000 characters."""
+    series_mark = post_data.get("series_mark", "01")
+    sections_range = post_data.get("sections_range", "")
+    chapter_num = post_data.get("chapter_num", "")
+    chapter_name = post_data.get("chapter_name", "")
+
+    lines = [
+        f"⚖️ BNS 2023 Legal Series | Part {series_mark}/{total_posts}",
+        f"📖 Sections {sections_range} • {chapter_num}: {chapter_name}",
+        "",
+        "Simplified breakdown of the Bharatiya Nyaya Sanhita (BNS), 2023 for advocates, law students, and citizens:",
+        "",
+    ]
+
+    for card in post_data.get("cards", []):
+        s_num = str(card.get("s", "")).strip()
+        title = (card.get("title") or "").strip()
+        takeaway = (card.get("takeaway") or "").strip()
+        easy = (card.get("easy") or "").strip()
+        is_numeric = bool(re.fullmatch(r"\d+[A-Za-z]?", s_num))
+        lines.append(f"🔹 Section {s_num} — {title}" if is_numeric else f"🔹 {title}")
+        if takeaway and not _is_boilerplate(takeaway):
+            lines.append(f"   ▸ {takeaway}")
+        if easy and not _is_boilerplate(easy):
+            lines.append(f"   {_trim_sentence(easy, 220)}")
+        lines.append("")
+
+    # Keep LinkedIn hashtags crisp & professional (up to 15 relevant tags)
+    ig_tags = get_proper_hashtags(post_data)
+    li_tags = [t for t in ig_tags if t.lower() not in ("#lawyersofinstagram", "#nagpurlawyer", "#wardhalawyer")][:15]
+    lines.extend([
+        "Follow Linpane Legal Services for daily BNS 2023 updates.",
+        "",
+        " ".join(li_tags),
+    ])
+
+    text = "\n".join(lines)
+    if len(text) > 2900:
+        text = text[:2890].rsplit(" ", 1)[0] + "…"
+    return text
+
+
+def verify_linkedin_connection() -> str:
+    """Confirm Composio LinkedIn OAuth token is active and return author URN."""
+    if LINKEDIN_AUTHOR_URN:
+        print(f"  [Pre-flight] LinkedIn Author URN (configured): {LINKEDIN_AUTHOR_URN}")
+        return LINKEDIN_AUTHOR_URN
+    info = execute_composio_tool("LINKEDIN_GET_MY_INFO", {}, account=LINKEDIN_ACCOUNT)
+    person_id = info.get("id")
+    if not person_id:
+        raise ComposioToolError(f"Could not resolve LinkedIn person ID: {info}")
+    first = info.get("localizedFirstName", "")
+    last = info.get("localizedLastName", "")
+    vanity = info.get("vanityName", "")
+    author_urn = f"urn:li:person:{person_id}"
+    print(f"  [Pre-flight] Connected LinkedIn: {first} {last} ({vanity or author_urn})")
+    return author_urn
+
+
+def publish_linkedin_post(author_urn: str, image_path: Path, commentary: str, title: str) -> dict:
+    """Upload infographic JPEG to LinkedIn DMS and publish a native image post via Composio."""
+    print("  [LinkedIn 1/3] Initializing native image upload...")
+    init_res = run_with_retry(
+        "LinkedIn init upload",
+        lambda: execute_composio_tool(
+            "LINKEDIN_INITIALIZE_IMAGE_UPLOAD",
+            {"owner": author_urn},
+            account=LINKEDIN_ACCOUNT,
+        ),
+    )
+    val = init_res.get("value", init_res)
+    upload_url = val.get("upload_url") or val.get("uploadUrl")
+    image_urn = val.get("image") or val.get("image_urn")
+    if not upload_url or not image_urn:
+        raise ComposioToolError(f"LinkedIn image upload init missing fields: {init_res}")
+
+    print(f"  [LinkedIn 2/3] Uploading {image_path.name} ({image_path.stat().st_size // 1024} KB)...")
+    img_bytes = image_path.read_bytes()
+
+    def _put_image():
+        req = urllib.request.Request(
+            upload_url,
+            data=img_bytes,
+            headers={"Content-Type": "image/jpeg"},
+            method="PUT",
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            if resp.status not in (200, 201, 204):
+                raise RuntimeError(f"LinkedIn image PUT returned HTTP {resp.status}")
+
+    run_with_retry("LinkedIn image PUT", _put_image, max_attempts=3)
+    print(f"                 Image uploaded ({image_urn})")
+
+    print("  [LinkedIn 3/3] Publishing native image post via REST Posts API...")
+    proxy_res = run_with_retry(
+        "LinkedIn create post",
+        lambda: call_composio_proxy(
+            toolkit_slug="linkedin",
+            endpoint="https://api.linkedin.com/rest/posts",
+            method="POST",
+            headers=[
+                {"name": "LinkedIn-Version", "value": LINKEDIN_API_VERSION, "type": "header"},
+                {"name": "X-Restli-Protocol-Version", "value": "2.0.0", "type": "header"},
+                {"name": "Content-Type", "value": "application/json", "type": "header"},
+            ],
+            body={
+                "author": author_urn,
+                "commentary": commentary,
+                "visibility": "PUBLIC",
+                "distribution": {
+                    "feedDistribution": "MAIN_FEED",
+                    "targetEntities": [],
+                    "thirdPartyDistributionChannels": [],
+                },
+                "content": {
+                    "media": {
+                        "id": image_urn,
+                        "title": title,
+                    }
+                },
+                "lifecycleState": "PUBLISHED",
+                "isReshareDisabledByAuthor": False,
+            },
+        ),
+    )
+
+    pdata = proxy_res.get("data", {})
+    status = pdata.get("status")
+    headers = {k.lower(): v for k, v in (pdata.get("headers") or {}).items()}
+    if not proxy_res.get("successful") or status not in (200, 201):
+        raise ComposioToolError(
+            f"LinkedIn post failed (HTTP {status}): {str(pdata.get('data') or proxy_res)[:500]}",
+            is_auth_error=(status == 401),
+        )
+    post_urn = headers.get("x-restli-id") or ""
+    post_url = f"https://www.linkedin.com/feed/update/{post_urn}/" if post_urn else ""
+    print(f"                 SUCCESS! Published LinkedIn Post: {post_urn}")
+    if post_url:
+        print(f"                 Live URL: {post_url}")
+    return {"id": post_urn, "image_urn": image_urn, "url": post_url}
+
+
 def publish_bns_story(image_url: str) -> dict:
     """Publish 9:16 vertical Story via Composio Instagram tools."""
     print(f"  [Story 1/2] Creating Instagram Story Container...")
@@ -785,15 +959,23 @@ def main(dry_run: bool = False, respect_schedule: bool = False, force: bool = Fa
         if dry_run:
             print(f"[DRY RUN] Local Feed exists:  {img_path.name} ({img_path.stat().st_size // 1024} KB)")
             print(f"[DRY RUN] Local Story exists: {story_path.name} ({'OK' if story_path.exists() else 'MISSING'})")
-            print(f"[DRY RUN] Caption length:     {len(caption)} / 2200 chars")
-            print("\n--- CAPTION PREVIEW ---")
+            print(f"[DRY RUN] IG Caption length:  {len(caption)} / 2200 chars")
+            print("\n--- INSTAGRAM CAPTION PREVIEW ---")
             print(caption)
-            print("-----------------------")
+            print("---------------------------------")
+            if ENABLE_LINKEDIN:
+                li_text = format_linkedin_commentary(post, total_posts=total_posts)
+                print(f"\n[DRY RUN] LinkedIn length:    {len(li_text)} / 3000 chars")
+                print("--- LINKEDIN PREVIEW ---")
+                print(li_text)
+                print("------------------------")
             try:
                 verify_instagram_connection()
                 verify_remote_image(image_url, "Feed Image")
                 if story_path.exists():
                     verify_remote_image(story_url, "Story Image")
+                if ENABLE_LINKEDIN:
+                    verify_linkedin_connection()
             except Exception as e:
                 print(f"[DRY RUN] Pre-flight check warning: {e}")
 
@@ -833,6 +1015,31 @@ def main(dry_run: bool = False, respect_schedule: bool = False, force: bool = Fa
                 save_state(state)
                 new_remaining = total_posts - state["current_index"]
                 print(f"[+] Instagram Progress Saved! ({state['current_index']}/{total_posts} done, {new_remaining} left)")
+
+                # Mirror the exact same post to LinkedIn (native image post)
+                if ENABLE_LINKEDIN:
+                    print(f"\n[+] Mirroring Post #{post['series_mark']}/{total_posts} to LinkedIn...")
+                    try:
+                        li_author = verify_linkedin_connection()
+                        li_text = format_linkedin_commentary(post, total_posts=total_posts)
+                        li_title = f"BNS 2023 Legal Series — Part {post['series_mark']}/{total_posts} (Sections {post['sections_range']})"
+                        li_res = publish_linkedin_post(li_author, img_path, li_text, li_title)
+                        state["linkedin_current_index"] = ig_idx + 1
+                        state["linkedin_posted"].append({
+                            "index": ig_idx,
+                            "file": post_file,
+                            "series_mark": post["series_mark"],
+                            "sections": post["sections_range"],
+                            "post_urn": li_res.get("id"),
+                            "image_urn": li_res.get("image_urn"),
+                            "url": li_res.get("url"),
+                            "time": done_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
+                            "time_utc": done_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        })
+                        save_state(state)
+                        print(f"[+] LinkedIn Progress Saved! ({state['linkedin_current_index']}/{total_posts} synced)")
+                    except Exception as li_err:
+                        print(f"[-] Warning: LinkedIn mirroring failed (Instagram succeeded): {li_err}")
             except Exception as e:
                 print(f"[-] Instagram publication failed: {e}")
                 print("    Note: Check Composio credentials or network status.")

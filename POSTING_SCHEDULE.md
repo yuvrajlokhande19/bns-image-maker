@@ -1,7 +1,7 @@
 # BNS 2023 Legal Series — New Year 2027 Completion Plan
 
-- **Account:** `@linpane_legal_services` (Instagram Feed + 9:16 Story)
-- **Series Progress:** **73/120 published** (`Post #01` – `Post #73`)
+- **Accounts:** `@linpane_legal_services` (Instagram Feed + 9:16 Story) & **Ashish Linpane / Linpane Legal Services** (`linkedin.com/in/linpanelegalservices` — native image post)
+- **Series Progress:** **73/120 published** on Instagram (`Post #01` – `Post #73`); **LinkedIn synced at `Post #73`** and mirroring every post `#74` – `#120` automatically
 - **Remaining Posts:** **47 posts** (`Post #74` – `Post #120`)
 - **Completion Goal:** **100% complete by December 31, 2026** (before January 1, 2027)
 - **Daily Pace:** **5 posts/day**, spaced **~3 hours apart** (09:00 AM – 09:00 PM IST prime window)

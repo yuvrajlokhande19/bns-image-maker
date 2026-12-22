@@ -1,4 +1,4 @@
-name: BNS Instagram Auto-Poster (5x Daily • New Year Sprint)
+name: BNS Auto-Poster (Instagram + LinkedIn • 5x Daily)
 
 on:
   schedule:
@@ -37,7 +37,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Run Deadline-Aware Instagram Auto-Poster
+      - name: Run Deadline-Aware Instagram + LinkedIn Auto-Poster
         env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
           FORCE_POST: ${{ github.event_name == 'workflow_dispatch' && inputs.force && 'true' || 'false' }}
