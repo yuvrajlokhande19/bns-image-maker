@@ -1,5 +1,5 @@
 {
-  "current_index": 83,
+  "current_index": 84,
   "posted": [
     {
       "index": 0,
@@ -767,11 +767,21 @@
       "story_id": "18507848533106940",
       "time": "2026-12-27 15:51:48 IST",
       "time_utc": "2026-12-27T10:21:48Z"
+    },
+    {
+      "index": 83,
+      "file": "BNS_post-84.jpg",
+      "series_mark": "84",
+      "sections": "250\u2013252",
+      "published_id": "17925446148508657",
+      "story_id": "18673356517013222",
+      "time": "2026-12-27 22:54:16 IST",
+      "time_utc": "2026-12-27T17:24:16Z"
     }
   ],
   "twitter_current_index": 0,
   "twitter_posted": [],
-  "linkedin_current_index": 83,
+  "linkedin_current_index": 84,
   "linkedin_posted": [
     {
       "index": 72,
@@ -893,6 +903,17 @@
       "url": "https://www.linkedin.com/feed/update/urn:li:share:7542897529898549248/",
       "time": "2026-12-27 15:51:48 IST",
       "time_utc": "2026-12-27T10:21:48Z"
+    },
+    {
+      "index": 83,
+      "file": "BNS_post-84.jpg",
+      "series_mark": "84",
+      "sections": "250\u2013252",
+      "post_urn": "urn:li:share:7543003843014422528",
+      "image_urn": "urn:li:image:D4D10AQGKsRrqWKsK8A",
+      "url": "https://www.linkedin.com/feed/update/urn:li:share:7543003843014422528/",
+      "time": "2026-12-27 22:54:16 IST",
+      "time_utc": "2026-12-27T17:24:16Z"
     }
   ]
 }
