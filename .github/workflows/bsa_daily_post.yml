@@ -1,0 +1,70 @@
+name: BSA 2023 Auto-Poster (1x Daily • Starts Jan 1, 2027)
+
+on:
+  schedule:
+    # Off-peak hourly heartbeat across 09:53 AM – 08:53 PM IST (04:23–15:23 UTC).
+    # bsa_auto_poster.py enforces:
+    #   - Does NOT post before 2027-01-01 IST
+    #   - Publishes EXACTLY 1 section/day (BSA_sec-001.jpg -> BSA_sec-120.jpg)
+    #   - Mirrors to both Instagram (@linpane_legal_services) & LinkedIn (Ashish Linpane)
+    - cron: '23 4-15 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Bypass Jan 1 start date & 1/day limit to post next BSA image immediately'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bsa-daily-poster
+  cancel-in-progress: false
+
+jobs:
+  publish_bsa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run BSA 2023 Daily Auto-Poster (IG + LinkedIn)
+        env:
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          FORCE_POST: ${{ github.event_name == 'workflow_dispatch' && inputs.force && 'true' || 'false' }}
+        run: |
+          if [ "$FORCE_POST" = "true" ]; then
+            python bsa/bsa_auto_poster.py --force
+          else
+            python bsa/bsa_auto_poster.py --respect-schedule
+          fi
+
+      - name: Commit & Push BSA Posting State
+        run: |
+          git config user.name "BNS Instagram Bot"
+          git config user.email "bot@linpanelegalservices.in"
+          git add bsa/bsa_posting_state.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: updated BSA 2023 posting state"
+            for attempt in 1 2 3; do
+              if git pull --rebase origin main && git push; then
+                exit 0
+              fi
+              echo "Push attempt $attempt failed; retrying in 5s..."
+              sleep 5
+            done
+            exit 1
+          else
+            echo "No BSA state changes to commit."
+          fi

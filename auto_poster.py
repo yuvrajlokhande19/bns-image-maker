@@ -57,6 +57,7 @@ LINKEDIN_AUTHOR_URN = os.getenv("LINKEDIN_AUTHOR_URN", "")  # auto-resolved via 
 # Schedule & Deadline Config (IST = UTC+5:30)
 IST = timezone(timedelta(hours=5, minutes=30))
 COMPLETION_DEADLINE_DATE = date(2026, 12, 31)   # Must finish before Jan 1, 2027
+BNS_RETIRE_DATE = date(2026, 12, 31)            # Stop earlier BNS tasks starting Dec 31, 2026
 BASE_DAILY_TARGET = int(os.getenv("DAILY_TARGET", "5"))
 MAX_DAILY_CAP = 8                               # Safe ceiling under Meta's 25/24h API limit
 DEFAULT_MIN_GAP_MINUTES = int(os.getenv("MIN_GAP_MINUTES", "160"))  # ~3h cadence on hourly :17 cron
@@ -414,6 +415,9 @@ def evaluate_schedule_gate(state: dict, total_posts: int, now_utc: datetime | No
 
     if force:
         return True, "Force mode enabled — bypassing schedule gate.", info
+
+    if today_ist >= BNS_RETIRE_DATE:
+        return False, f"BNS series retired starting {BNS_RETIRE_DATE.isoformat()}. New BSA 2023 series runs 1/day from 2027-01-01.", info
 
     if not (ACTIVE_WINDOW_START_MINUTES <= cur_mins_ist <= ACTIVE_WINDOW_END_MINUTES):
         return False, f"Outside IST active posting window (08:30–23:30 IST). Current: {now_ist.strftime('%H:%M IST')}.", info
