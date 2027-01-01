@@ -3,8 +3,29 @@
   "source_drive_folder": "https://drive.google.com/drive/folders/159JSn-9yYcOXP95tQal6AxDN8taEy8We?usp=sharing",
   "start_date_ist": "2027-01-01",
   "posts_per_day": 1,
-  "current_index": 0,
-  "posted": [],
-  "linkedin_current_index": 0,
-  "linkedin_posted": []
+  "current_index": 1,
+  "posted": [
+    {
+      "index": 0,
+      "section": 1,
+      "file": "BSA_sec-001.jpg",
+      "theme": "navy-classic",
+      "published_id": "18138655654745515",
+      "time": "2027-01-01 18:27:45 IST",
+      "time_utc": "2027-01-01T12:57:45Z"
+    }
+  ],
+  "linkedin_current_index": 1,
+  "linkedin_posted": [
+    {
+      "index": 0,
+      "section": 1,
+      "file": "BSA_sec-001.jpg",
+      "post_urn": "urn:li:share:7544748709432066048",
+      "image_urn": "urn:li:image:D4D10AQFmf9ChLCTKOA",
+      "url": "https://www.linkedin.com/feed/update/urn:li:share:7544748709432066048/",
+      "time": "2027-01-01 18:27:45 IST",
+      "time_utc": "2027-01-01T12:57:45Z"
+    }
+  ]
 }
