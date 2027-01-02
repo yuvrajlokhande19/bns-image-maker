@@ -3,7 +3,7 @@
   "source_drive_folder": "https://drive.google.com/drive/folders/159JSn-9yYcOXP95tQal6AxDN8taEy8We?usp=sharing",
   "start_date_ist": "2027-01-01",
   "posts_per_day": 1,
-  "current_index": 1,
+  "current_index": 2,
   "posted": [
     {
       "index": 0,
@@ -13,9 +13,18 @@
       "published_id": "18138655654745515",
       "time": "2027-01-01 18:27:45 IST",
       "time_utc": "2027-01-01T12:57:45Z"
+    },
+    {
+      "index": 1,
+      "section": 2,
+      "file": "BSA_sec-002.jpg",
+      "theme": "notebook-ruled",
+      "published_id": "18087075650731497",
+      "time": "2027-01-02 17:07:29 IST",
+      "time_utc": "2027-01-02T11:37:29Z"
     }
   ],
-  "linkedin_current_index": 1,
+  "linkedin_current_index": 2,
   "linkedin_posted": [
     {
       "index": 0,
@@ -26,6 +35,16 @@
       "url": "https://www.linkedin.com/feed/update/urn:li:share:7544748709432066048/",
       "time": "2027-01-01 18:27:45 IST",
       "time_utc": "2027-01-01T12:57:45Z"
+    },
+    {
+      "index": 1,
+      "section": 2,
+      "file": "BSA_sec-002.jpg",
+      "post_urn": "urn:li:share:7545090899811135489",
+      "image_urn": "urn:li:image:D4D10AQHjOeqzlME9gw",
+      "url": "https://www.linkedin.com/feed/update/urn:li:share:7545090899811135489/",
+      "time": "2027-01-02 17:07:29 IST",
+      "time_utc": "2027-01-02T11:37:29Z"
     }
   ]
 }
